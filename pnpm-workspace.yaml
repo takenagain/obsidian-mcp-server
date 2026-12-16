@@ -1,11 +1,7 @@
-# pnpm 11+ reads allowBuilds; pnpm 10 reads onlyBuiltDependencies.
+# Install scripts are not run for any dependency. esbuild works without its
+# postinstall step because pnpm installs the platform binary package directly.
 allowBuilds:
-  esbuild: true
-  unrs-resolver: true
-
-onlyBuiltDependencies:
-  - esbuild
-  - unrs-resolver
+  esbuild: false
 
 overrides:
   # 10.7.4 is newer than pnpm's default minimumReleaseAge (24h), which makes

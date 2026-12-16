@@ -1,29 +1,25 @@
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import type McpPlugin from '../main';
-import type { StatsTracker } from '../stats';
-import type { McpLogger } from '../logging';
-import type { ActiveFileResult } from '../types';
-import { generateNoteAnnotations } from '../annotations';
-import { ACCESS_DENIED_MSG, READ_ONLY_ANNOTATIONS } from './constants';
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { READ_ONLY_ANNOTATIONS } from './constants';
+import { deniedResult, guarded } from './common';
+import type { ToolContext } from './common';
 
-export function registerGetActiveFile(mcp: McpServer, plugin: McpPlugin, tracker: StatsTracker, logger: McpLogger): void {
+export function registerGetActiveFile(mcp: McpServer, ctx: ToolContext): void {
     mcp.registerTool('get_active_file', {
-        description: 'Get the content and metadata of the currently active note.',
+        description: 'Get the path, frontmatter, and content of the note currently open in Obsidian.',
         annotations: READ_ONLY_ANNOTATIONS,
-    }, tracker.track('get_active_file', async () => {
-        const activeFile = plugin.app.workspace.getActiveFile();
-        if (!activeFile || !plugin.security.isAllowed(activeFile)) {
-            logger.warning('get_active_file: access denied or no active file');
-            return { content: [{ type: 'text', text: ACCESS_DENIED_MSG }] };
-        }
-        const content = await plugin.app.vault.read(activeFile);
-        const metadata = plugin.app.metadataCache.getFileCache(activeFile);
-        const result: ActiveFileResult = {
-            path: activeFile.path,
-            frontmatter: metadata?.frontmatter ?? {},
+    }, guarded(async () => {
+        const active = ctx.app.workspace.getActiveFile();
+        // Re-resolve through the same checks as read_note. This rejects files
+        // opened from outside the vault and blocked files.
+        const file = active ? ctx.vault.getFile(active.path, { markdownOnly: false }) : null;
+        if (!file) return deniedResult();
+        const content = await ctx.app.vault.read(file);
+        const cache = ctx.app.metadataCache.getFileCache(file);
+        const result = {
+            path: file.path,
+            frontmatter: cache?.frontmatter ? { ...cache.frontmatter } : {},
             content,
         };
-        const annotations = generateNoteAnnotations(plugin, activeFile, content);
-        return { content: [{ type: 'text' as const, text: JSON.stringify(result, null, 2) }, ...annotations] };
+        return { content: [{ type: 'text' as const, text: JSON.stringify(result, null, 2) }] };
     }));
 }

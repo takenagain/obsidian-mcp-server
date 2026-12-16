@@ -1,38 +1,24 @@
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import type McpPlugin from '../main';
-import type { StatsTracker } from '../stats';
-import type { McpLogger } from '../logging';
-import { ACCESS_DENIED_MSG, MAX_CREATE_LENGTH, WRITE_ANNOTATIONS } from './constants';
+import { MAX_CREATE_LENGTH, WRITE_ANNOTATIONS } from './constants';
+import { deniedResult, guarded, textResult } from './common';
+import type { ToolContext } from './common';
 
-export function registerCreateNote(mcp: McpServer, plugin: McpPlugin, tracker: StatsTracker, logger: McpLogger): void {
+export function registerCreateNote(mcp: McpServer, ctx: ToolContext): void {
     mcp.registerTool('create_note', {
-        description: 'Create a new note at the specified path. Fails if a file already exists at that path.',
+        description: 'Create a new markdown note. Fails if anything already exists at that path. Missing parent folders are created.',
         annotations: WRITE_ANNOTATIONS,
         inputSchema: {
-            path: z.string().describe("Vault-relative path for the new note (e.g. 'Notes/NewNote.md')"),
+            path: z.string().describe("Vault-relative path ending in .md (e.g. 'Notes/NewNote.md')"),
             content: z.string()
                 .max(MAX_CREATE_LENGTH, `Content exceeds maximum length of ${MAX_CREATE_LENGTH} characters`)
                 .describe('Content of the note'),
         },
-    }, tracker.track('create_note', async ({ path, content }) => {
-        if (!plugin.security.isAllowed(path)) {
-            logger.warning('create_note: access denied', { path });
-            return { content: [{ type: 'text', text: ACCESS_DENIED_MSG }], isError: true };
-        }
-        const existing = plugin.app.vault.getAbstractFileByPath(path);
-        if (existing) {
-            return { content: [{ type: 'text', text: `File already exists at ${path}` }], isError: true };
-        }
-        const parentDir = path.includes('/') ? path.substring(0, path.lastIndexOf('/')) : null;
-        if (parentDir) {
-            try {
-                await plugin.app.vault.createFolder(parentDir);
-            } catch {
-                // folder may already exist — safe to ignore
-            }
-        }
-        await plugin.app.vault.create(path, content);
-        return { content: [{ type: 'text', text: `Created ${path}` }] };
+    }, guarded(async ({ path, content }) => {
+        const target = ctx.vault.getNewPath(path, { markdown: true });
+        if (!target) return deniedResult();
+        await ctx.vault.ensureParentFolder(target);
+        await ctx.app.vault.create(target, content);
+        return textResult(`Created ${target}`);
     }));
 }

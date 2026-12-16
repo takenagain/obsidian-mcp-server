@@ -1,111 +1,82 @@
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import type McpPlugin from '../main';
-import type { StatsTracker } from '../stats';
-import type { McpLogger } from '../logging';
-import { ACCESS_DENIED_MSG, MAX_CONTENT_SEARCH_RESULTS, MAX_SNIPPET_LENGTH, READ_ONLY_ANNOTATIONS } from './constants';
-import { getTagsFromCache, normalizePath } from '../utils';
+import {
+    MAX_CONTENT_SEARCH_RESULTS,
+    MAX_MATCHES_PER_FILE,
+    MAX_QUERY_LENGTH,
+    MAX_SNIPPET_LENGTH,
+    READ_ONLY_ANNOTATIONS,
+} from './constants';
+import { deniedResult, guarded } from './common';
+import type { ToolContext } from './common';
 
 const outputSchema = {
     results: z.array(z.object({
         path: z.string(),
-        matches: z.array(z.object({
-            line: z.number(),
-            text: z.string(),
-        })),
+        matches: z.array(z.object({ line: z.number(), text: z.string() })),
         frontmatter: z.record(z.string(), z.unknown()).optional(),
         tags: z.array(z.string()).optional(),
     })),
     truncated: z.boolean(),
 };
 
-export function registerSearchContent(mcp: McpServer, plugin: McpPlugin, tracker: StatsTracker, logger: McpLogger): void {
+interface SearchResult {
+    path: string;
+    matches: Array<{ line: number; text: string }>;
+    frontmatter?: Record<string, unknown>;
+    tags?: string[];
+}
+
+export function registerSearchContent(mcp: McpServer, ctx: ToolContext): void {
     mcp.registerTool('search_content', {
-        description: 'Search for text content across all notes. Returns matching files with line-number snippets. Case-insensitive by default; set regex=true to use a regular expression pattern. Optionally restrict to a folder. Set include_metadata=true to attach frontmatter and tags to each result.',
+        description: 'Case-insensitive plain-text search across markdown notes. Returns matching files with line-number snippets. Optionally restrict to a folder and include frontmatter and tags.',
         annotations: READ_ONLY_ANNOTATIONS,
         outputSchema,
         inputSchema: {
-            query: z.string().min(1).describe('Text to search for (case-insensitive), or a regex pattern when regex=true'),
-            regex: z.boolean().default(false).describe('Treat query as a regular expression pattern'),
-            folder: z.string().optional().describe("Restrict search to notes under this folder (e.g. 'Projects/')"),
-            include_metadata: z.boolean().default(false).describe('Include frontmatter fields and tags in each result'),
+            query: z.string().min(1).max(MAX_QUERY_LENGTH).describe('Text to search for (case-insensitive, not a regular expression)'),
+            folder: z.string().optional().describe("Only search notes under this folder (e.g. 'Projects')"),
+            include_metadata: z.boolean().default(false).describe('Include frontmatter and tags in each result'),
         },
-    }, tracker.track('search_content', async ({ query, regex, folder, include_metadata }) => {
-        let pattern: RegExp | null = null;
-        if (regex) {
-            try {
-                pattern = new RegExp(query, 'i');
-            } catch (err) {
-                return { content: [{ type: 'text' as const, text: `Invalid regex: ${String(err)}` }], isError: true };
+    }, guarded(async ({ query, folder, include_metadata }) => {
+        let prefix = '';
+        if (folder !== undefined && folder !== '' && folder !== '/') {
+            const scope = ctx.vault.getFolder(folder);
+            if (!scope) return deniedResult();
+            prefix = scope.isRoot() ? '' : scope.path + '/';
+        }
+
+        const needle = query.toLowerCase();
+        const results: SearchResult[] = [];
+        let truncated = false;
+
+        for (const file of ctx.vault.allowedFiles(true)) {
+            if (prefix && !file.path.startsWith(prefix)) continue;
+            if (results.length >= MAX_CONTENT_SEARCH_RESULTS) {
+                truncated = true;
+                break;
             }
-        }
-
-        if (folder && !plugin.security.isAllowed(folder)) {
-            logger.warning('search_content: access denied on folder', { folder });
-            return { content: [{ type: 'text' as const, text: ACCESS_DENIED_MSG }], isError: true };
-        }
-
-        const normalizedFolder = folder ? normalizePath(folder) : null;
-        const files = plugin.app.vault.getFiles()
-            .filter(f => {
-                if (f.extension !== 'md') return false;
-                if (!plugin.security.isAllowed(f)) return false;
-                if (normalizedFolder && !normalizePath(f.path).startsWith(normalizedFolder)) return false;
-                return true;
-            });
-
-        const queryLower = query.toLowerCase();
-        const results: Array<{
-            path: string;
-            matches: Array<{ line: number; text: string }>;
-            frontmatter?: Record<string, unknown>;
-            tags?: string[];
-        }> = [];
-
-        for (const file of files) {
-            if (results.length >= MAX_CONTENT_SEARCH_RESULTS) break;
-
-            const content = await plugin.app.vault.read(file);
+            const content = await ctx.app.vault.cachedRead(file);
             const lines = content.split('\n');
             const matches: Array<{ line: number; text: string }> = [];
-
-            for (let i = 0; i < lines.length; i++) {
-                const isMatch = pattern
-                    ? pattern.test(lines[i])
-                    : lines[i].toLowerCase().includes(queryLower);
-
-                if (isMatch) {
-                    const snippet = lines[i].length > MAX_SNIPPET_LENGTH
-                        ? lines[i].substring(0, MAX_SNIPPET_LENGTH) + '...'
-                        : lines[i];
-                    matches.push({ line: i + 1, text: snippet });
-                }
+            for (let i = 0; i < lines.length && matches.length < MAX_MATCHES_PER_FILE; i++) {
+                if (!lines[i].toLowerCase().includes(needle)) continue;
+                const text = lines[i].length > MAX_SNIPPET_LENGTH ? lines[i].slice(0, MAX_SNIPPET_LENGTH) + '...' : lines[i];
+                matches.push({ line: i + 1, text });
             }
-
-            if (matches.length > 0) {
-                const entry: typeof results[number] = { path: file.path, matches };
-                if (include_metadata) {
-                    const cache = plugin.app.metadataCache.getFileCache(file);
-                    entry.frontmatter = cache?.frontmatter ? { ...cache.frontmatter } : {};
-                    entry.tags = getTagsFromCache(cache);
-                }
-                results.push(entry);
+            if (matches.length === 0) continue;
+            const entry: SearchResult = { path: file.path, matches };
+            if (include_metadata) {
+                const cache = ctx.app.metadataCache.getFileCache(file);
+                entry.frontmatter = cache?.frontmatter ? { ...cache.frontmatter } : {};
+                entry.tags = ctx.vault.fileTags(file) ?? [];
             }
-        }
-
-        const truncated = results.length >= MAX_CONTENT_SEARCH_RESULTS;
-        if (truncated) {
-            logger.info('search_content: results truncated', { returned: MAX_CONTENT_SEARCH_RESULTS });
+            results.push(entry);
         }
 
         const structured = { results, truncated };
-        const suffix = truncated
-            ? `\n...(results limited to ${MAX_CONTENT_SEARCH_RESULTS} files)`
-            : '';
-
         return {
             structuredContent: structured,
-            content: [{ type: 'text' as const, text: JSON.stringify(results, null, 2) + suffix }],
+            content: [{ type: 'text' as const, text: JSON.stringify(structured, null, 2) }],
         };
     }));
 }

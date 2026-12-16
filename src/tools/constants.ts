@@ -1,17 +1,18 @@
 import type { ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
 
+/** The single message returned for every denial, missing file, or failure. */
 export const ACCESS_DENIED_MSG = 'Access denied or resource not found.';
-export const MAX_SEARCH_RESULTS = 100;
+
 export const MAX_APPEND_LENGTH = 50000;
 export const MAX_EDIT_LENGTH = 100000;
 export const MAX_CREATE_LENGTH = 100000;
+export const MAX_QUERY_LENGTH = 500;
 export const MAX_CONTENT_SEARCH_RESULTS = 50;
 export const MAX_SNIPPET_LENGTH = 200;
+export const MAX_MATCHES_PER_FILE = 20;
 export const MAX_RECENT_NOTES = 50;
-export const MAX_BACKLINKS = 50;
-export const MAX_BACKLINK_CONTEXT_LENGTH = 200;
-export const MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024; // 10MB base64 input limit
-export const STATS_SAVE_DEBOUNCE_MS = 5000;
+export const MAX_LIST_DEPTH = 10;
+export const MAX_LIST_ITEMS = 2000;
 
 export const READ_ONLY_ANNOTATIONS: ToolAnnotations = {
     readOnlyHint: true,

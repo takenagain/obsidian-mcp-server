@@ -1,32 +1,21 @@
-import { TFile } from 'obsidian';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import type McpPlugin from '../main';
-import type { StatsTracker } from '../stats';
-import type { McpLogger } from '../logging';
-import { ACCESS_DENIED_MSG, DESTRUCTIVE_ANNOTATIONS } from './constants';
+import { DESTRUCTIVE_ANNOTATIONS } from './constants';
+import { deniedResult, guarded, textResult } from './common';
+import type { ToolContext } from './common';
 
-export function registerDeleteNote(mcp: McpServer, plugin: McpPlugin, tracker: StatsTracker, logger: McpLogger): void {
+export function registerDeleteNote(mcp: McpServer, ctx: ToolContext): void {
     mcp.registerTool('delete_note', {
-        description: 'Delete a note by path.',
+        description: "Move a markdown note to the trash, following Obsidian's \"Deleted files\" setting.",
         annotations: DESTRUCTIVE_ANNOTATIONS,
         inputSchema: {
             path: z.string().describe("Vault-relative path of the note to delete (e.g. 'Notes/OldNote.md')"),
         },
-    }, tracker.track('delete_note', async ({ path }) => {
-        if (!plugin.security.isAllowed(path)) {
-            logger.warning('delete_note: access denied', { path });
-            return { content: [{ type: 'text', text: ACCESS_DENIED_MSG }], isError: true };
-        }
-        const file = plugin.app.vault.getAbstractFileByPath(path);
-        if (!(file instanceof TFile)) {
-            return { content: [{ type: 'text', text: ACCESS_DENIED_MSG }], isError: true };
-        }
-        if (!plugin.security.isAllowed(file)) {
-            logger.warning('delete_note: access denied by tag rule', { path });
-            return { content: [{ type: 'text', text: ACCESS_DENIED_MSG }], isError: true };
-        }
-        await plugin.app.fileManager.trashFile(file);
-        return { content: [{ type: 'text', text: `Deleted ${path}` }] };
+    }, guarded(async ({ path }) => {
+        const file = ctx.vault.getFile(path, { markdownOnly: true });
+        if (!file) return deniedResult();
+        const removed = file.path;
+        await ctx.app.fileManager.trashFile(file);
+        return textResult(`Deleted ${removed}`);
     }));
 }

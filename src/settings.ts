@@ -1,395 +1,66 @@
-import * as crypto from "crypto";
-import { App, Notice, PluginSettingTab, Setting } from "obsidian";
-import type McpPlugin from "./main";
+import { Notice, PluginSettingTab, Setting } from 'obsidian';
+import type { App } from 'obsidian';
+import type McpPlugin from './main';
+import { DEFAULT_PORT, MAX_PORT, MIN_PORT, generateToken } from './types';
 
 export class McpSettingTab extends PluginSettingTab {
-  private plugin: McpPlugin;
-  private portRestartTimeout: number | null = null;
+    private portRestartTimeout: number | null = null;
 
-  constructor(app: App, plugin: McpPlugin) {
-    super(app, plugin);
-    this.plugin = plugin;
-  }
-
-  display(): void {
-    const { containerEl } = this;
-    containerEl.empty();
-    new Setting(containerEl).setName("Server").setHeading();
-
-    // --- Server Section ---
-    new Setting(containerEl)
-      .setName("Server port")
-      .setDesc(
-        "Port to listen on (1024-65535). Default: 27123. Server restarts on change.",
-      )
-      .addText((text) =>
-        text
-          .setValue(String(this.plugin.settings.port))
-          .onChange(async (value) => {
-            const port = parseInt(value, 10);
-            if (isNaN(port) || port < 1024 || port > 65535) return;
-            this.plugin.settings.port = port;
-            await this.plugin.saveSettings();
-            if (this.portRestartTimeout) window.clearTimeout(this.portRestartTimeout);
-            this.portRestartTimeout = window.setTimeout(() => {
-              this.plugin.restartServer();
-            }, 1000);
-          }),
-      );
-
-    new Setting(containerEl)
-      .setName("Listen address")
-      .setDesc(
-        'Network interface to bind (127.0.0.1 = local only, 0.0.0.0 = all interfaces); server restarts on change.',
-      )
-      .addDropdown((dropdown) =>
-        dropdown
-          .addOption("127.0.0.1", "127.0.0.1 (localhost only)")
-          .addOption("0.0.0.0", "0.0.0.0 (all interfaces)")
-          .setValue(this.plugin.settings.listenAddress)
-          .onChange(async (value) => {
-            if (value === "0.0.0.0") {
-              new Notice("Binding to 0.0.0.0 — ensure authentication is enabled");
-            }
-            this.plugin.settings.listenAddress = value;
-            await this.plugin.saveSettings();
-            this.plugin.restartServer();
-          }),
-      );
-
-    new Setting(containerEl)
-      .setName("Require authentication")
-      .setDesc(
-        "Require bearer token for all connections; disable for easier local development.",
-      )
-      .addToggle((toggle) =>
-        toggle
-          .setValue(this.plugin.settings.requireAuth)
-          .onChange(async (value) => {
-            if (!value) {
-              new Notice("Authentication disabled — any local process can access your vault");
-            }
-            this.plugin.settings.requireAuth = value;
-            await this.plugin.saveSettings();
-            this.display();
-            this.plugin.restartServer();
-          }),
-      );
-
-    if (this.plugin.settings.requireAuth) {
-      new Setting(containerEl)
-        .setName("Auth token")
-        .setDesc(
-          "Required for connecting. Use the Authorization header: Bearer <token>",
-        )
-        .addText((text) =>
-          text.setValue(this.plugin.settings.authToken).setDisabled(true),
-        )
-        .addExtraButton((btn) =>
-          btn.setIcon("copy").onClick(() => {
-            void navigator.clipboard.writeText(this.plugin.settings.authToken);
-            new Notice("Token copied");
-          }),
-        );
-
-      new Setting(containerEl).setName("Regenerate token").addButton((btn) =>
-        btn
-          .setButtonText("Regenerate")
-          .setWarning()
-          .onClick(async () => {
-            this.plugin.settings.authToken = crypto
-              .randomBytes(16)
-              .toString("hex");
-            await this.plugin.saveSettings();
-            this.display();
-            this.plugin.restartServer();
-          }),
-      );
+    constructor(app: App, private readonly plugin: McpPlugin) {
+        super(app, plugin);
     }
 
-    new Setting(containerEl)
-      .setName("Access control: blacklist")
-      .setDesc(
-        'One rule per line; paths like "secret/" block folders, tags like "#secret" block by tag.',
-      )
-      .addTextArea((text) =>
-        text
-          .setPlaceholder("Secret/\n#private")
-          .setValue(this.plugin.settings.blacklist)
-          .onChange(async (value) => {
-            this.plugin.settings.blacklist = value;
-            await this.plugin.saveSettings();
-          }),
-      );
+    display(): void {
+        const { containerEl } = this;
+        containerEl.empty();
 
-    // --- Agent Instructions Section ---
-    new Setting(containerEl).setName("Agent instructions").setHeading();
+        new Setting(containerEl)
+            .setName('Server port')
+            .setDesc(`Port on 127.0.0.1 (${MIN_PORT}-${MAX_PORT}). Default: ${DEFAULT_PORT}. The server restarts on change.`)
+            .addText(text => text
+                .setValue(String(this.plugin.settings.port))
+                .onChange(async value => {
+                    const port = Number(value);
+                    if (!Number.isInteger(port) || port < MIN_PORT || port > MAX_PORT) return;
+                    this.plugin.settings.port = port;
+                    await this.plugin.saveSettings();
+                    if (this.portRestartTimeout !== null) window.clearTimeout(this.portRestartTimeout);
+                    this.portRestartTimeout = window.setTimeout(() => this.plugin.restartServer(), 1000);
+                }));
 
-    new Setting(containerEl)
-      .setName("Enable instructions")
-      .setDesc(
-        "Send vault context and usage guidelines to AI agents on connect. Server restarts on change.",
-      )
-      .addToggle((toggle) =>
-        toggle
-          .setValue(this.plugin.settings.enableInstructions)
-          .onChange(async (value) => {
-            this.plugin.settings.enableInstructions = value;
-            await this.plugin.saveSettings();
-            this.plugin.restartServer();
-          }),
-      );
+        new Setting(containerEl)
+            .setName('Auth token')
+            .setDesc('Clients send it as the header "Authorization: Bearer <token>".')
+            .addText(text => text.setValue(this.plugin.settings.authToken).setDisabled(true))
+            .addExtraButton(button => button
+                .setIcon('copy')
+                .setTooltip('Copy token')
+                .onClick(() => {
+                    void navigator.clipboard.writeText(this.plugin.settings.authToken);
+                    new Notice('Token copied');
+                }));
 
-    new Setting(containerEl)
-      .setName("Include vault structure")
-      .setDesc("Include top-level folder names in instructions.")
-      .addToggle((toggle) =>
-        toggle
-          .setValue(this.plugin.settings.includeVaultStructure)
-          .onChange(async (value) => {
-            this.plugin.settings.includeVaultStructure = value;
-            await this.plugin.saveSettings();
-            this.plugin.restartServer();
-          }),
-      );
+        new Setting(containerEl)
+            .setName('Regenerate token')
+            .setDesc('Creates a new token. Clients using the old token stop working.')
+            .addButton(button => button
+                .setButtonText('Regenerate')
+                .setWarning()
+                .onClick(async () => {
+                    this.plugin.settings.authToken = generateToken();
+                    await this.plugin.saveSettings();
+                    this.display();
+                }));
 
-    new Setting(containerEl)
-      .setName("Custom instructions")
-      .setDesc(
-        "Additional instructions appended to the agent context. Server restarts on change.",
-      )
-      .addTextArea((text) =>
-        text
-          .setPlaceholder(
-            "Example: always use #project tag when creating notes",
-          )
-          .setValue(this.plugin.settings.customInstructions)
-          .onChange(async (value) => {
-            this.plugin.settings.customInstructions = value;
-            await this.plugin.saveSettings();
-            this.plugin.restartServer();
-          }),
-      );
-
-    // --- Prompts Section ---
-    new Setting(containerEl).setName("Format guides (prompts)").setHeading();
-
-    new Setting(containerEl)
-      .setName("Enable prompts")
-      .setDesc(
-        "Expose Obsidian format reference guides as prompts; server restarts on change.",
-      )
-      .addToggle((toggle) =>
-        toggle
-          .setValue(this.plugin.settings.enablePrompts)
-          .onChange(async (value) => {
-            this.plugin.settings.enablePrompts = value;
-            await this.plugin.saveSettings();
-            this.plugin.restartServer();
-          }),
-      );
-
-    new Setting(containerEl)
-      .setName("Obsidian Markdown guide")
-      .setDesc("Wikilinks, embeds, callouts, frontmatter, tags.")
-      .addToggle((toggle) =>
-        toggle
-          .setValue(this.plugin.settings.enableMarkdownGuide)
-          .onChange(async (value) => {
-            this.plugin.settings.enableMarkdownGuide = value;
-            await this.plugin.saveSettings();
-            this.plugin.restartServer();
-          }),
-      );
-
-    new Setting(containerEl)
-      .setName("JSON canvas guide")
-      .setDesc(".canvas file format reference.")
-      .addToggle((toggle) =>
-        toggle
-          .setValue(this.plugin.settings.enableCanvasGuide)
-          .onChange(async (value) => {
-            this.plugin.settings.enableCanvasGuide = value;
-            await this.plugin.saveSettings();
-            this.plugin.restartServer();
-          }),
-      );
-
-    new Setting(containerEl)
-      .setName("Obsidian bases guide")
-      .setDesc(".base file format reference.")
-      .addToggle((toggle) =>
-        toggle
-          .setValue(this.plugin.settings.enableBasesGuide)
-          .onChange(async (value) => {
-            this.plugin.settings.enableBasesGuide = value;
-            await this.plugin.saveSettings();
-            this.plugin.restartServer();
-          }),
-      );
-
-    // --- Resources Section ---
-    new Setting(containerEl).setName("Resources").setHeading();
-
-    new Setting(containerEl)
-      .setName("Enable resources")
-      .setDesc(
-        "Expose vault content as resources (notes, tags, folders, daily notes); server restarts on change.",
-      )
-      .addToggle((toggle) =>
-        toggle
-          .setValue(this.plugin.settings.enableResources)
-          .onChange(async (value) => {
-            this.plugin.settings.enableResources = value;
-            await this.plugin.saveSettings();
-            this.plugin.restartServer();
-          }),
-      );
-
-    new Setting(containerEl)
-      .setName("Enable resource subscriptions")
-      .setDesc(
-        "Notify connected AI agents when vault files change. Requires plugin restart.",
-      )
-      .addToggle((toggle) =>
-        toggle
-          .setValue(this.plugin.settings.enableResourceSubscriptions)
-          .onChange(async (value) => {
-            this.plugin.settings.enableResourceSubscriptions = value;
-            await this.plugin.saveSettings();
-          }),
-      );
-
-    new Setting(containerEl)
-      .setName("Max resources listed")
-      .setDesc(
-        "Maximum number of resources returned in list operations (1-5000).",
-      )
-      .addText((text) =>
-        text
-          .setValue(String(this.plugin.settings.maxResourcesListed))
-          .onChange(async (value) => {
-            const num = parseInt(value, 10);
-            if (isNaN(num) || num < 1 || num > 5000) return;
-            this.plugin.settings.maxResourcesListed = num;
-            await this.plugin.saveSettings();
-          }),
-      );
-
-    // --- Smart Features Section ---
-    new Setting(containerEl).setName("Smart features").setHeading();
-
-    new Setting(containerEl)
-      .setName("Smart annotations")
-      .setDesc(
-        "Add contextual hints to read_note/get_active_file responses (draft status, large note warnings, broken links).",
-      )
-      .addToggle((toggle) =>
-        toggle
-          .setValue(this.plugin.settings.enableSmartAnnotations)
-          .onChange(async (value) => {
-            this.plugin.settings.enableSmartAnnotations = value;
-            await this.plugin.saveSettings();
-          }),
-      );
-
-    // --- Sessions Section ---
-    this.renderSessionsSection(containerEl);
-
-    // --- Stats Section ---
-    this.renderStatsSection(containerEl);
-  }
-
-  private renderSessionsSection(containerEl: HTMLElement): void {
-    new Setting(containerEl).setName("Active sessions").setHeading();
-
-    const summaries = this.plugin.mcpServer.getSessionSummaries();
-
-    if (summaries.length === 0) {
-      containerEl.createEl("p", {
-        text: "No active sessions.",
-        cls: "mcp-stats-empty",
-      });
-      return;
+        new Setting(containerEl)
+            .setName('Blacklist')
+            .setDesc('One rule per line. A path rule such as "Secret/" blocks every path that starts with it. A tag rule such as "#secret" blocks notes with that tag or a nested tag (#secret/...). Case is ignored.')
+            .addTextArea(text => text
+                .setPlaceholder('Secret/\n#private')
+                .setValue(this.plugin.settings.blacklist)
+                .onChange(async value => {
+                    this.plugin.settings.blacklist = value;
+                    await this.plugin.saveSettings();
+                }));
     }
-
-    const table = containerEl.createEl("table", { cls: "mcp-stats-table" });
-    const thead = table.createEl("thead");
-    const headerRow = thead.createEl("tr");
-    headerRow.createEl("th", { text: "Client" });
-    headerRow.createEl("th", { text: "Session ID" });
-    headerRow.createEl("th", { text: "Connected" });
-    headerRow.createEl("th", { text: "Last active" });
-    headerRow.createEl("th", { text: "Tool calls" });
-
-    const tbody = table.createEl("tbody");
-    for (const s of summaries) {
-      const row = tbody.createEl("tr");
-      const clientLabel = s.clientVersion
-        ? `${s.clientName} (${s.clientVersion})`
-        : s.clientName;
-      row.createEl("td", { text: clientLabel });
-      row.createEl("td", { text: `...${s.sessionId}` });
-      row.createEl("td", { text: this.formatRelativeTime(s.connectedAt) });
-      row.createEl("td", { text: this.formatRelativeTime(s.lastActiveAt) });
-      row.createEl("td", { text: String(s.toolCalls.total) });
-    }
-  }
-
-  private formatRelativeTime(isoString: string): string {
-    const time = new Date(isoString).getTime();
-    if (isNaN(time)) return "unknown";
-    const seconds = Math.max(0, Math.floor((Date.now() - time) / 1000));
-    if (seconds < 60) return `${seconds}s ago`;
-    const minutes = Math.floor(seconds / 60);
-    if (minutes < 60) return `${minutes}m ago`;
-    const hours = Math.floor(minutes / 60);
-    return `${hours}h ago`;
-  }
-
-  private renderStatsSection(containerEl: HTMLElement): void {
-    new Setting(containerEl).setName("Tool usage statistics").setHeading();
-
-    const stats = this.plugin.toolStats;
-    const toolNames = Object.keys(stats);
-
-    if (toolNames.length === 0) {
-      containerEl.createEl("p", {
-        text: "No tool usage recorded yet.",
-        cls: "mcp-stats-empty",
-      });
-    } else {
-      const table = containerEl.createEl("table", { cls: "mcp-stats-table" });
-      const thead = table.createEl("thead");
-      const headerRow = thead.createEl("tr");
-      headerRow.createEl("th", { text: "Tool" });
-      headerRow.createEl("th", { text: "Total" });
-      headerRow.createEl("th", { text: "Successful" });
-      headerRow.createEl("th", { text: "Failed" });
-
-      const tbody = table.createEl("tbody");
-      for (const name of toolNames.sort()) {
-        const s = stats[name];
-        const row = tbody.createEl("tr");
-        row.createEl("td", { text: name });
-        row.createEl("td", { text: String(s.total) });
-        row.createEl("td", { text: String(s.successful) });
-        row.createEl("td", { text: String(s.failed) });
-      }
-    }
-
-    new Setting(containerEl)
-      .setName("Reset statistics")
-      .setDesc("Clear all tool usage statistics.")
-      .addButton((btn) =>
-        btn
-          .setButtonText("Reset")
-          .setWarning()
-          .onClick(async () => {
-            await this.plugin.resetStats();
-            this.display();
-            new Notice("Tool usage statistics reset");
-          }),
-      );
-  }
 }
